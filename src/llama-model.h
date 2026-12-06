@@ -652,6 +652,10 @@ struct llama_model {
     struct ggml_tensor * output_norm     = nullptr;
     struct ggml_tensor * output_res_score = nullptr; // kimi-k3: final cross-layer residual mix
     struct ggml_tensor * output_norm_b   = nullptr;
+    struct ggml_tensor * lm_head_dense   = nullptr;
+    struct ggml_tensor * lm_head_dense_b = nullptr;
+    struct ggml_tensor * lm_head_norm    = nullptr;
+    struct ggml_tensor * lm_head_norm_b  = nullptr;
     struct ggml_tensor * output          = nullptr;
     struct ggml_tensor * output_b        = nullptr;
     struct ggml_tensor * output_norm_enc = nullptr;

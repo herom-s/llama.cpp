@@ -639,3 +639,90 @@ class ModernBertModel(BertModel):
                 name = "classifier.out_proj.bias"
 
         yield from super().modify_tensors(data_torch, name, bid)
+
+
+@ModelBase.register(
+    "ModernBertDecoderForCausalLM", "ModernBertDecoderForSequenceClassification"
+)
+@ModelBase.example("jhu-clsp/ettin-decoder-32m")
+class ModernBertDecoderModel(TextModel):
+    model_arch = gguf.MODEL_ARCH.MODERN_BERT_DEC
+
+    def set_vocab(self):
+        self.gguf_writer.add_add_bos_token(True)
+        self.gguf_writer.add_add_eos_token(True)
+        self.gguf_writer.add_add_sep_token(True)
+        self._set_vocab_gpt2()
+
+    def set_gguf_parameters(self):
+        super().set_gguf_parameters()
+        self.gguf_writer.add_causal_attention(True)
+
+        # The decoder's causal window is config.sliding_window (64), not the encoder's local_attention.
+        if sliding_window := self.hparams.get("sliding_window"):
+            self.gguf_writer.add_sliding_window(sliding_window)
+
+        if (
+            sliding_window_pattern := self.hparams.get("global_attn_every_n_layers")
+        ) is not None:
+            self.gguf_writer.add_sliding_window_pattern(sliding_window_pattern)
+
+        self.gguf_writer.add_rope_scaling_type(gguf.RopeScalingType.NONE)
+        self.gguf_writer.add_vocab_size(self.hparams["vocab_size"])
+
+        rope_params = self.hparams.get("rope_parameters", {})
+        if full_attn_params := rope_params.get("full_attention"):
+            if rope_theta := full_attn_params.get("rope_theta"):
+                self.gguf_writer.add_rope_freq_base(rope_theta)
+
+        if hidden_act := self.hparams.get("hidden_activation"):
+            self.gguf_writer.add_hidden_act(hidden_act)
+
+    @classmethod
+    def filter_tensors(
+        cls, item: tuple[str, Callable[[], Tensor]]
+    ) -> tuple[str, Callable[[], Tensor]] | None:
+        name, gen = item
+
+        if name.startswith("model."):
+            name = name[6:]
+
+        return super().filter_tensors((name, gen))
+
+    def modify_tensors(
+        self, data_torch: Tensor, name: str, bid: int | None
+    ) -> Iterable[tuple[str, Tensor]]:
+        if name.startswith("lm_head."):
+            suffix = name[8:]
+            if suffix.startswith("dense."):
+                name = "lm_head_dense." + suffix[6:]
+            elif suffix.startswith("norm."):
+                name = "lm_head_norm." + suffix[5:]
+            elif suffix.startswith("act."):
+                return
+        elif name == "decoder.weight":
+            name = "output.weight"
+        elif name == "decoder.bias":
+            name = "output.bias"
+        elif name.startswith("embeddings."):
+            suffix = name[11:]
+            if suffix.startswith("tok_embeddings."):
+                name = "token_embd." + suffix[15:]
+            elif suffix.startswith("norm."):
+                name = "token_embd_norm." + suffix[5:]
+        elif name.startswith("final_norm."):
+            name = "output_norm." + name[11:]
+        elif name.startswith("layers."):
+            # layers.<bid>.<module path>.<weight|bias>
+            _, layer, *path, kind = name.split(".")
+            layer_map = {
+                "attn_norm": "attn_norm", "attn.q_proj": "attn_q", "attn.k_proj": "attn_k",
+                "attn.v_proj": "attn_v", "attn.Wo": "attn_output", "mlp_norm": "ffn_norm",
+                "mlp.Wi": "ffn_up", "mlp.Wo": "ffn_down",
+            }
+            target = layer_map.get(".".join(path))
+            if target is None:
+                raise ValueError(f"unmapped ModernBertDecoder tensor {name!r}")
+            name = f"blk.{layer}.{target}.{kind}"
+
+        yield (name, data_torch)
